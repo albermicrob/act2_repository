@@ -1,0 +1,14 @@
+datos_crudos/
+fastq_curados/
+*.fastq
+*.fastq.gz
+*.fq
+*.fq.gz
+*.bam
+*.sam
+*.bai
+*.fasta
+*.fa
+*.gtf
+*.gff
+__pycache__/

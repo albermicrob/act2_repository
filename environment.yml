@@ -1,0 +1,15 @@
+name: cenv
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  - python=3.10
+  - fastqc
+  - multiqc
+  - fastp
+  - salmon
+  - hisat2
+  - samtools
+  - subread
+
