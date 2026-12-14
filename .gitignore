@@ -12,3 +12,5 @@ fastq_curados/
 *.gtf
 *.gff
 __pycache__/
+.Rproj.user
+config.py
