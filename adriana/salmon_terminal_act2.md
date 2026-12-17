@@ -81,3 +81,22 @@ Hacemos un _mapping rate_. Es el porcentaje de lecturas que Salmon ha podido asi
 grep -h "Mapping rate" quant/*/logs/salmon_quant.log
 ```
 Hacer al final un `pwd` para tener el working directory y poder ponerlo en R
+
+# Ejecutar
+## Index
+La indexación se hizo bien y generó un índice con 679 referencias a partir de los 706 transcritos de partida. La diferencia es poerque Salmon ha eliminado 27 transcritos con secuencia idéntica a la de otro. Todos los duplicados eliminados eran isoformas del mismo gen, por lo que no afectan a la cuantificación agregada a nivel de gen. Además, Salmon recorta las colas de poli-A de 4 transcritos, ya que son secuencias repetitivas que no ayudan a identificar el origen de las lecturas.
+
+### Cuantificación con Salmon
+Las muestras se cuantificaron con `salmon quant` en modo de alineamiento selectivo, detectando automáticamente el tipo de librería. Salmon identificó una librería de tipo **ISF**: las dos lecturas de cada pareja se orientan una hacia la otra (*Inward*), la librería conserva la información de hebra (*Stranded*) y la lectura 1 procede de la hebra del transcrito (*Forward*).
+
+Las cinco muestras de la comparativa nuestra (Obeso1 vs Normopeso) se cuantificaron isn problema, con más del 99,5 % de los fragmentos asignados en todos los casos
+
+| Muestra | Grupo | Fragmentos | Cuantificados | % |
+|---|---|---|---|---|
+| AbrahamSimpson | Obeso1 | 1320 | 1318 | 99,85 |
+| HomerSimpson | Obeso1 | 1320 | 1319 | 99,92 |
+| BartSimpson | Normopeso | 1328 | 1326 | 99,85 |
+| LisaSimpson | Normopeso | 1320 | 1314 | 99,55 |
+| MaggieSimpson | Normopeso | 1328 | 1324 | 99,70 |
+
+En cambio, la cuantificación falló en las tres muestras del grupo Obeso2 (MargeSimpson, PattyBouvier y SelmaBouvier) con el error `Incompatible record set sizes`. Al revisar los ficheros he visto que en las tres muestras el fichero R2 contiene 24 lecturas más que el R1. En datos *paired-end* cada lectura de R1 debe tener su pareja en R2, así que esta descompensación indica que los ficheros están mal emparejados. **Como estas muestras no son parte de nuetsra comparativa, no se incluyeron en el análisis, lo pongo para que quede constancia del problema como resultado del control de calidad.**
