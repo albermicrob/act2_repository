@@ -100,3 +100,27 @@ Las cinco muestras de la comparativa nuestra (Obeso1 vs Normopeso) se cuantifica
 | MaggieSimpson | Normopeso | 1328 | 1324 | 99,70 |
 
 En cambio, la cuantificación falló en las tres muestras del grupo Obeso2 (MargeSimpson, PattyBouvier y SelmaBouvier) con el error `Incompatible record set sizes`. Al revisar los ficheros he visto que en las tres muestras el fichero R2 contiene 24 lecturas más que el R1. En datos *paired-end* cada lectura de R1 debe tener su pareja en R2, así que esta descompensación indica que los ficheros están mal emparejados. **Como estas muestras no son parte de nuetsra comparativa, no se incluyeron en el análisis, lo pongo para que quede constancia del problema como resultado del control de calidad.**
+
+### ls quant
+Al hacer `ls quant` aparecen ocho carpetas en vez de solo las que ha funcionado el análisis con salmon, porque las carpetas se crean antes de realizar el proceso. 
+Para comprobar que no se ha completado el proceso uso:
+```bash
+for d in quant/*/; do
+  if [ -f "${d}quant.sf" ]; then echo "OK      $d"; else echo "SIN quant.sf  $d"; fi
+done
+```
+En Marge, Patty y Selma llegó a crear la carpeta pero falló justo después, así que están vacías o incompletas (no tienen quant.sf):
+```bash
+OK      quant/AbrahamSimpson/
+OK      quant/BartSimpson/
+OK      quant/HomerSimpson/
+OK      quant/LisaSimpson/
+OK      quant/MaggieSimpson/
+SIN quant.sf  quant/MargeSimpson/
+SIN quant.sf  quant/PattyBouvier/
+SIN quant.sf  quant/SelmaBouvier/
+```
+
+
+
+
