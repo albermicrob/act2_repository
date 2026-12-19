@@ -1,5 +1,6 @@
 # análisis de expresión diferencial rna-seq: obeso1 vs normopeso
 # actividad grupal (mubio03 act2) --> máster en bioinformática UNIR
+# adriana toyos vañó
 # pipeline a usar: salmon (terminal) --> tximport (agregación a gen) --> DESeq2 --> figuras
 # estilo: tidyverse + paletas de fishualize
 
@@ -51,14 +52,14 @@ rm(list = ls()) # limpiamos por si acaso las variables antes de empezar
 grupo_ref <- "Normopeso" # denominador del log2FC
 grupo_test <- "Obeso1" # numerador del log2FC (log2FC > 0 = más expresado en Obeso1)
 umbral_padj <- 0.05 # FDR (Benjamini-Hochberg)
-umbral_lfc <- 1 # |log2FC| mínimo (= cambio de 2 veces); revisar con la tabla de la sección 8
-paleta_fish <- "Hypsypops_rubicundus" # ver opciones con fishualize::fish_palettes()
-
-dir.create("results", showWarnings = FALSE)
-dir.create("figures", showWarnings = FALSE)
+umbral_lfc <- 1 # log2FC mínimo (= cambio de 2 veces) --> revisar con la tabla de la sección 8
+paleta_fish <- "Bodianus_pulchellus" # ver opciones con fishualize::fish_palettes()
 
 # colores por grupo (los mismos en todas las figuras)
 col_grupos <- setNames(fish(2, option = paleta_fish, begin = 0.2, end = 0.8), c(grupo_ref, grupo_test))
+
+dir.create("results", showWarnings = FALSE)
+dir.create("figures", showWarnings = FALSE)
 
 # estilo para gráficos
 tema <- theme_bw(base_size = 12) + theme(plot.title = element_text(face = "bold"), legend.position = "bottom")
@@ -174,3 +175,234 @@ p_pca <- ggplot(pca, aes(PC1, PC2, colour = Condition, label = name)) +
        colour = "Grupo") +
   tema
 guardar(p_pca, "02_PCA")
+
+# 7.2 Heatmap de distancias: cuanto más oscuro/claro (según paleta), más parecidas
+# son dos muestras. El clustering agrupa automáticamente las más similares.
+dist_mat <- as.matrix(dist(t(assay(vsd))))        # distancia euclídea entre muestras
+ann_col  <- data.frame(Grupo = meta$Condition, row.names = rownames(meta))  # barra de color por grupo
+library(pheatmap)
+pheatmap(dist_mat,
+         annotation_col    = ann_col,
+         annotation_colors = list(Grupo = col_grupos),
+         color             = rev(fish(50, option = paleta_fish)),
+         main              = "Distancia euclídea entre muestras (VST)",
+         filename          = "figures/03_distancias_muestras.png", width = 6, height = 5)
+
+
+
+# 8 --> expresión con DESeq2
+dds <- DESeq(dds, fitType = "local") # estima cuánto varía cada gen entre réplicas del mismo grupo
+plotDispEsts(dds) # un control de que el ajuste ha ido bien y no hace falta ponerlo en el póster
+
+# nombre del coeficiente que compara Obeso1 frente a Normopeso
+coef_name <- paste0("Condition_", grupo_test, "_vs_", grupo_ref)
+resultsNames(dds)   # comprobar que coef_name aparece aquí
+# deberia salir "Condition_Obeso1_vs_Normopeso"
+
+# resultados --> log2FC = log2(Obeso1 / Normopeso) y padj = p-valor corregido
+res <- results(dds, contrast = c("Condition", grupo_test, grupo_ref), alpha = umbral_padj)
+# alpha = 0.05 es el nivel de significación que DESeq2 usa para optimizar el filtrado interno de genes
+summary(res)
+
+# con pocas réplicas, los log2FC de genes poco expresados o
+# muy variables pueden salir exagerados --> apeglm los "encoge" hacia 0 según su
+# incertidumbre, dando estimaciones más fiables para ordenar e interpretar
+res_shr <- tryCatch(
+  lfcShrink(dds, coef = coef_name, type = "apeglm"),
+  error = function(e) {
+    message("apeglm no disponible (", conditionMessage(e), ") -> type = 'normal'")
+    lfcShrink(dds, coef = coef_name, type = "normal")
+  })
+# lfcShrink() con pocas réplicas, algunos log2FC salen exagerados por ruido, 
+# sobre todo en genes poco expresados --> el shrinkage "encoge" cada log2FC hacia 0 
+# en función de lo incierto que sea --> os fiables casi no cambian y los dudosos bajan mucho
+
+# hacemos la tabla de resultados ordenada, con el log2FC encogido y la categoría de cada gen
+res_df <- as.data.frame(res) |>
+  rownames_to_column("gene") |>
+  as_tibble() |> # left_join(..., by = "gene") junta dos tablas emparejando filas por el nombre del gen
+  left_join(as.data.frame(res_shr) |> rownames_to_column("gene") |>
+    select(gene, log2FC_shrunk = log2FoldChange), by = "gene") |>
+  mutate(categoria = case_when(
+    padj < umbral_padj & log2FoldChange >  umbral_lfc ~ paste("Up en", grupo_test),
+    padj < umbral_padj & log2FoldChange < -umbral_lfc ~ paste("Down en", grupo_test),
+    TRUE ~ "NS")) |>
+  # case_when() es un "si… entonces…" con varias condiciones, que se comprueban en orden:
+  # si padj < 0,05 y log2FC > 1 → "Up en Obeso1";
+  # si padj < 0,05 y log2FC < −1 → "Down en Obeso1";
+  # TRUE ~ significa "en cualquier otro caso" → "NS" (no significativo)
+  arrange(padj, desc(abs(log2FoldChange)))         # primero los más significativos
+res_df
+
+# justificar el umbral de log2FC elegido
+res_df |>
+  select(gene, baseMean, log2FoldChange, log2FC_shrunk, pvalue, padj, categoria) |>
+  print(n = Inf) # printeamos todas del tibble
+
+# histograma de p-valores --> lo esperable es una distribución plana con un pico cerca de 0
+hist(res_df$pvalue, breaks = 20, main = "Distribución de p-valores", xlab = "p-valor")
+
+# Genes diferencialmente expresados (DEGs) según los umbrales de la sección 1
+degs <- res_df |> filter(categoria != "NS")
+cat("DEGs (padj <", umbral_padj, "y |log2FC| >", umbral_lfc, "):", nrow(degs),
+    "| Up:", sum(degs$log2FoldChange > 0), "| Down:", sum(degs$log2FoldChange < 0), "\n")
+
+# Tablas que usará todo el grupo (una única fuente de resultados)
+write_csv(res_df, "results/deseq2_resultados.csv")
+write_csv(degs, "results/deseq2_DEGs.csv")
+
+# 9 --> tabla de expresión gen x personaje (conteos normalizados)
+# pedida en el enunciado!! cuánto expresa cada personaje cada gen, ya normalizado,
+# junto con el log2FC y el padj de la comparación.
+tabla_expr <- counts(dds, normalized = TRUE) |>
+  round(1) |>
+  as.data.frame() |>
+  rownames_to_column("gene") |>
+  as_tibble() |>
+  left_join(res_df |> select(gene, log2FoldChange, padj), by = "gene") |>
+  arrange(padj)
+print(tabla_expr, n = Inf)
+write_csv(tabla_expr, "results/tabla_expresion_gen_x_personaje.csv")
+
+# 10 --> visualización de resultados
+# colores por categoría: Up = color de Obeso1, Down = color de Normopeso, NS = gris
+col_cat <- setNames(c(col_grupos[[grupo_test]], col_grupos[[grupo_ref]], "grey70"),
+  c(paste("Up en", grupo_test), paste("Down en", grupo_test), "NS"))
+
+# volcano plot --> eje X = magnitud del cambio, eje Y = significación
+# arriba a los lados = genes que cambian mucho y de forma significativa
+p_volc <- ggplot(res_df, aes(log2FoldChange, -log10(padj), colour = categoria)) +
+  geom_point(size = 3, alpha = 0.8) +
+  geom_vline(xintercept = c(-umbral_lfc, umbral_lfc), linetype = 2) +   # umbral de log2FC
+  geom_hline(yintercept = -log10(umbral_padj), linetype = 2) +          # umbral de padj
+  geom_text_repel(data = degs, aes(label = gene), size = 3.5, show.legend = FALSE) +
+  scale_colour_manual(values = col_cat) +
+  labs(title = paste("Volcano plot:", grupo_test, "vs", grupo_ref),
+    x = paste0("log2 Fold Change (", grupo_test, " / ", grupo_ref, ")"),
+    y = expression(-log[10]~"(padj)"),
+    colour = NULL) +
+  tema
+guardar(p_volc, "04_volcano")
+p_volc
+
+# MA plot: eje X = expresión media, eje Y = cambio
+# permite ver si los cambios dependen del nivel de expresión del gen
+p_ma <- ggplot(res_df, aes(log10(baseMean), log2FoldChange, colour = categoria)) +
+  geom_point(size = 3, alpha = 0.8) +
+  geom_hline(yintercept = 0) +
+  geom_text_repel(data = degs, aes(label = gene), size = 3.5, show.legend = FALSE) +
+  scale_colour_manual(values = col_cat) +
+  labs(title = paste("MA plot:", grupo_test, "vs", grupo_ref),
+    x = expression(log[10]~"(expresión media normalizada)"),
+    y = "log2 Fold Change",
+    colour = NULL) +
+  tema
+guardar(p_ma, "05_MA")
+
+# heatmap de expresión de todos los genes
+# z-score por gen: cada fila se centra en su media y se divide por su desviación,
+# así se comparan patrones (más/menos que la media) y no niveles absolutos.
+mat_z <- t(scale(t(assay(vsd))))
+mat_z <- mat_z[complete.cases(mat_z), ] # quita genes sin variación
+ann_row <- data.frame(DEG = ifelse(rownames(mat_z) %in% degs$gene, "Sí", "No"), row.names = rownames(mat_z))  # marca qué genes son DEGs
+pheatmap(mat_z,
+  annotation_col = ann_col,
+  annotation_row = ann_row,
+  annotation_colors = list(Grupo = col_grupos, DEG = c("Sí" = "black", "No" = "grey90")),
+  color = fish(100, option = paleta_fish),
+  fontsize_row = 7,
+  main = paste("Expresión (z-score VST):", grupo_test, "vs", grupo_ref),
+  filename = "figures/06_heatmap_genes.png", width = 6, height = 8)
+
+# expresión de cada DEG por personaje: barras = media del grupo, puntos = cada muestra
+if (nrow(degs) > 0) {
+  df_degs <- counts(dds, normalized = TRUE)[degs$gene, , drop = FALSE] |>
+    as.data.frame() |>
+    rownames_to_column("gene") |>
+    pivot_longer(-gene, names_to = "Sample", values_to = "conteos_norm") |>  # formato largo para ggplot
+    left_join(meta |> rownames_to_column("Sample"), by = "Sample")
+
+  medias <- df_degs |>
+    group_by(gene, Condition) |>
+    summarise(conteos_norm = mean(conteos_norm), .groups = "drop")
+
+  p_degs <- ggplot(df_degs, aes(Condition, conteos_norm, fill = Condition)) +
+    geom_col(data = medias, alpha = 0.5) +
+    geom_point(size = 2.5, shape = 21, colour = "black") +
+    geom_text_repel(aes(label = str_remove(Sample, "Simpson")), size = 2.5) +
+    facet_wrap(~ gene, scales = "free_y") + # un panel por gen, cada uno con su escala
+    scale_fill_manual(values = col_grupos) +
+    labs(title = "Expresión de los genes diferencialmente expresados",
+         x = NULL, y = "Conteos normalizados (DESeq2)", fill = "Grupo") +
+    tema
+  guardar(p_degs, "07_DEGs_por_personaje", w = 8, h = 6)
+}
+
+# 11 --> enriquecimiento funcional (ORA con GO Biological Process)
+hacer_enriquecimiento <- TRUE
+if (hacer_enriquecimiento && nrow(degs) > 0) {
+  for (p in c("clusterProfiler", "org.Hs.eg.db", "enrichplot"))
+    if (!requireNamespace(p, quietly = TRUE)) BiocManager::install(p, update = FALSE)
+  library(clusterProfiler)
+  library(org.Hs.eg.db)
+  library(enrichplot)
+
+  ego <- enrichGO(gene = degs$gene,
+    OrgDb = org.Hs.eg.db,
+    keyType = "SYMBOL", # nuestros genes están como símbolo (LEP, FTO...)
+    ont = "BP", # Biological Process
+    pAdjustMethod = "BH",
+    pvalueCutoff = 0.05,
+    qvalueCutoff = 0.2,
+    minGSSize = 5,
+    maxGSSize = 500)
+  ego_df <- if (is.null(ego)) data.frame() else as.data.frame(ego)
+  cat("Términos GO:BP significativos:", nrow(ego_df), "\n")
+  write_csv(ego_df, "results/enriquecimiento_GO_BP.csv")
+
+  if (nrow(ego_df) > 0) {
+    p_go <- dotplot(ego, showCategory = 10) +
+      scale_colour_fish(option = paleta_fish, direction = -1, discrete = FALSE) +
+      ggtitle(paste("GO:BP - DEGs", grupo_test, "vs", grupo_ref))
+    guardar(p_go, "08_enriquecimiento_GO", w = 8, h = 6)
+  }
+}
+
+# reproducibilidad
+# guarda las versiones de R y de todos los paquetes usados (para el README/metodología)
+writeLines(capture.output(sessionInfo()), "results/sessionInfo.txt")
+cat("Listo. Tablas en results/, figuras en figures/\n")
+
+# install.packages("patchwork")   # solo una vez
+library(patchwork)
+
+hm_genes <- pheatmap(mat_z,
+  annotation_col = ann_col,
+  annotation_row = ann_row,
+  annotation_colors = list(Grupo = col_grupos, DEG = c("Sí" = "black", "No" = "grey90")),
+  color = fish(100, option = paleta_fish),
+  fontsize_row = 7,
+  main = paste("Expresión (z-score VST):", grupo_test, "vs", grupo_ref),
+  silent = TRUE)
+
+hm_dist <- pheatmap(dist_mat,
+  annotation_col = ann_col,
+  annotation_colors = list(Grupo = col_grupos),
+  color = rev(fish(50, option = paleta_fish)),
+  main = "Distancia euclídea entre muestras",
+  silent = TRUE)   # crea el objeto sin dibujarlo
+
+# Los heatmaps de pheatmap se "envuelven" para que patchwork los trate como un panel más
+panel_dist  <- wrap_elements(full = hm_dist$gtable)
+panel_genes <- wrap_elements(full = hm_genes$gtable)
+
+figura <- (p_lib | p_pca | panel_dist) /
+  (p_volc | p_ma) /
+  (panel_genes | p_degs) +
+  plot_layout(heights = c(1, 1, 1.6)) + # la última fila más alta (heatmap largo)
+  plot_annotation(tag_levels = "A", # letras A, B, C... en cada panel
+    title = "RNA-seq: Obeso1 vs Normopeso",
+    theme = theme(plot.title = element_text(size = 18, face = "bold")))
+
+figura
+ggsave("figures/00_figura_combinada.png", figura, width = 16, height = 18, dpi = 300)
